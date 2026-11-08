@@ -57,6 +57,11 @@ PRODUCT_COPY_FILES += \
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/prebuilt/scripts/init.qcom.post_boot.sh:system/etc/init.qcom.post_boot.sh
 
+# CPU policy for the legacy CFS controller (no cpuset/schedtune support).
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/prebuilt/configs/task_profiles.json:$(TARGET_COPY_OUT_VENDOR)/etc/task_profiles.json \
+    $(LOCAL_PATH)/prebuilt/root/init.batman.cpu.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.batman.cpu.rc
+
 # Configs
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/prebuilt/configs/audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_policy_configuration.xml \

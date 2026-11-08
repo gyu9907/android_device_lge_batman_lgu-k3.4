@@ -1,0 +1,15 @@
+# MSM8660 supports CFS groups, but neither cpusets nor schedtune.
+# Initialize before zygote/system_server cache the task-profile descriptors.
+on init
+    mkdir /dev/cpuctl/background 0755 system system
+    chown system system /dev/cpuctl/background/tasks
+    chmod 0660 /dev/cpuctl/background/tasks
+    # Relative weight under contention, not a CPU quota or a core restriction.
+    # Keep background work progressing with a quarter of a root task's weight.
+    write /dev/cpuctl/background/cpu.shares 256
+    # A zero RT budget rejects RT migration/promotion in this 3.4 kernel.
+    # Match the root/global ceiling set by platform init (950 ms per second).
+    # There is only one child group; its budget does not exceed the parent.
+    # This preserves RT admission without adding a background-only RT limit.
+    write /dev/cpuctl/background/cpu.rt_period_us 1000000
+    write /dev/cpuctl/background/cpu.rt_runtime_us 950000
