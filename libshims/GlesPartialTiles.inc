@@ -28,3 +28,18 @@ extern "C" GL_APICALL void GL_APIENTRY glDeleteFramebuffers(GLsizei count, const
     fn(count, framebuffers);
     batmanPartialAfterBind();
 }
+
+extern "C" void batmanPartialNoteWrite(GLbitfield mask);
+
+extern "C" GL_APICALL void GL_APIENTRY glEnable(GLenum cap) {
+    static auto fn = reinterpret_cast<decltype(&glEnable)>(partialGlEntry("glEnable"));
+    if (cap == GL_DEPTH_TEST) batmanPartialNoteWrite(GL_DEPTH_BUFFER_BIT);
+    if (cap == GL_STENCIL_TEST) batmanPartialNoteWrite(GL_STENCIL_BUFFER_BIT);
+    fn(cap);
+}
+
+extern "C" GL_APICALL void GL_APIENTRY glClear(GLbitfield mask) {
+    static auto fn = reinterpret_cast<decltype(&glClear)>(partialGlEntry("glClear"));
+    batmanPartialNoteWrite(mask);
+    fn(mask);
+}
