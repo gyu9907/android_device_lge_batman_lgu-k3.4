@@ -9,6 +9,7 @@ LOCAL_MODULE := batman_legacy_$(1)
 LOCAL_MODULE_STEM := $(1)
 LOCAL_SRC_FILES := legacy_daemon.c
 LOCAL_CFLAGS := -Wall -Werror -DLEGACY_DAEMON=\"$(1)\"
+LOCAL_CFLAGS += $(if $(filter qcks,$(1)),-DWAIT_FOR_MSM_MODEM)
 LOCAL_MODULE_TAGS := optional
 include $$(BUILD_EXECUTABLE)
 endef
