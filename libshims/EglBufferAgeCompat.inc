@@ -5,6 +5,7 @@
  * Buffer-age compatibility for the validated p930 EGL driver on Adreno 220.
  */
 #include <system/window.h>
+#include <stdlib.h>
 static void finishPartialTiles(EGLDisplay,EGLSurface,bool);
 #include <map>
 #include <mutex>
@@ -69,6 +70,24 @@ static bool bufferAgeEnabled() {
     }();
     return enabled;
 }
+// On the primary portrait display, three buffers often leave SystemUI
+// waiting for MDP scanout before it can submit the next shade frame.
+// Allow one extra 3 MiB buffer only on this path. Keep release fences,
+// native buffer ages and the normal EGL producer throttling intact.
+static void tryExtraSystemUiBuffer(ANativeWindow* window) {
+    const char* process = getprogname();
+    if (!process || strcmp(process, "com.android.systemui")) return;
+
+    int width, height, minUndequeued;
+    if (window->query(window, NATIVE_WINDOW_DEFAULT_WIDTH, &width) || width != 768 ||
+            window->query(window, NATIVE_WINDOW_DEFAULT_HEIGHT, &height) || height != 1024 ||
+            window->query(window, NATIVE_WINDOW_MIN_UNDEQUEUED_BUFFERS, &minUndequeued) ||
+            minUndequeued != 1) return;
+
+    // A rejected count leaves the existing queue usable.
+    (void)native_window_set_buffer_count(window, 4);
+}
+
 static EGLBoolean querySurfaceWithBufferAge(EGLDisplay display,EGLSurface surface,EGLint attr,EGLint* value) {
     if (!bufferAgeEnabled()) return ageQuery()(display,surface,attr,value);
     if (attr!=EGL_BUFFER_AGE_EXT) {
@@ -108,6 +127,7 @@ static EGLBoolean querySurfaceWithBufferAge(EGLDisplay display,EGLSurface surfac
     // than requiring EGL_BUFFER_PRESERVED semantics for every new frame.
     if (!ageAttrib()(display,surface,EGL_SWAP_BEHAVIOR,EGL_BUFFER_PRESERVED)) return EGL_FALSE;
     it->second.active=true; it->second.age=0;
+    if (!it->second.swaps) tryExtraSystemUiBuffer(it->second.window);
     // Keep the original vendor error on allocation failure. A later swap or
     // explicit swap-behavior request restores the logical surface state.
     if (!getBuffer(display,surface)) return EGL_FALSE;
