@@ -373,7 +373,7 @@ on property:init.svc.bootanim=stopped
 on property:sys.boot_completed=1
     write /sys/devices/virtual/graphics/fb1/hdmi_boot_completed 1
 
-service kickstart /system/bin/qcks l
+service kickstart /system/bin/batman_qcks l
     class core
     user system
     group system
