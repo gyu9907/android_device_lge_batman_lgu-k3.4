@@ -173,6 +173,7 @@ PRODUCT_PACKAGES += \
 
 # src
 PRODUCT_PACKAGES += \
+    batman_qcks \
     hwaddrs \
     firmware_init
 #    ami304d \
