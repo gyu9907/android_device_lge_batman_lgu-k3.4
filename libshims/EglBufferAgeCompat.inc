@@ -5,6 +5,7 @@
  * Buffer-age compatibility for the validated p930 EGL driver on Adreno 220.
  */
 #include <system/window.h>
+#include <stdlib.h>
 static void finishPartialTiles(EGLDisplay,EGLSurface,bool);
 #include <map>
 #include <mutex>
@@ -15,7 +16,15 @@ void* ageLookup(const char* name) {
     LOG_ALWAYS_FATAL_IF(!entry,"Missing vendor EGL entry point %s",name);
     return entry;
 }
-struct WindowAgeState { ANativeWindow* window; bool active; int age; bool usable; bool invalidated; uint64_t swaps; };
+struct WindowAgeState {
+    ANativeWindow* window;
+    bool active;
+    int age;
+    bool usable;
+    bool invalidated;
+    uint64_t swaps;
+    bool preserveLauncher;
+};
 std::mutex gWindowMutex;
 std::map<std::pair<EGLDisplay,EGLSurface>,WindowAgeState> gWindows;
 using SurfaceQuery = EGLBoolean (*)(EGLDisplay,EGLSurface,EGLint,EGLint*);
@@ -39,7 +48,8 @@ bool endBufferAgeFrame(EGLDisplay display,EGLSurface surface) {
     std::lock_guard<std::mutex> lock(gWindowMutex);
     auto it=gWindows.find(std::make_pair(display,surface));
     if (it!=gWindows.end() && it->second.active) {
-        if (!ageAttrib()(display,surface,EGL_SWAP_BEHAVIOR,EGL_BUFFER_DESTROYED)) return false;
+        if (!it->second.preserveLauncher &&
+                !ageAttrib()(display,surface,EGL_SWAP_BEHAVIOR,EGL_BUFFER_DESTROYED)) return false;
         it->second.active=false;
     }
     return true;
@@ -69,6 +79,29 @@ static bool bufferAgeEnabled() {
     }();
     return enabled;
 }
+static bool isPortraitUiSize(ANativeWindow* window) {
+    int width, height;
+    return !window->query(window, NATIVE_WINDOW_DEFAULT_WIDTH, &width) && width == 768 &&
+            !window->query(window, NATIVE_WINDOW_DEFAULT_HEIGHT, &height) && height == 1024;
+}
+
+// Full-screen shade and launcher transitions can stall waiting for MDP
+// scanout on three buffers. Allow one extra 3 MiB slot on these queues.
+// Keep release fences and normal EGL throttling intact.
+static bool tryExtraUiBuffer(ANativeWindow* window) {
+    const char* process = getprogname();
+    if (!process || (strcmp(process, "com.android.systemui") &&
+            strcmp(process, "com.android.launcher3"))) return false;
+
+    int minUndequeued;
+    if (!isPortraitUiSize(window) ||
+            window->query(window, NATIVE_WINDOW_MIN_UNDEQUEUED_BUFFERS, &minUndequeued) ||
+            minUndequeued != 1) return false;
+
+    // A rejected count leaves the existing queue usable.
+    return native_window_set_buffer_count(window, 4) == 0;
+}
+
 static EGLBoolean querySurfaceWithBufferAge(EGLDisplay display,EGLSurface surface,EGLint attr,EGLint* value) {
     if (!bufferAgeEnabled()) return ageQuery()(display,surface,attr,value);
     if (attr!=EGL_BUFFER_AGE_EXT) {
@@ -76,7 +109,8 @@ static EGLBoolean querySurfaceWithBufferAge(EGLDisplay display,EGLSurface surfac
         if (result && value && attr==EGL_SWAP_BEHAVIOR) {
             std::lock_guard<std::mutex> lock(gWindowMutex);
             auto it=gWindows.find(std::make_pair(display,surface));
-            if (it!=gWindows.end() && it->second.active) *value=EGL_BUFFER_DESTROYED;
+            if (it!=gWindows.end() && (it->second.active || it->second.preserveLauncher))
+                *value=EGL_BUFFER_DESTROYED;
         }
         return result;
     }
@@ -95,7 +129,18 @@ static EGLBoolean querySurfaceWithBufferAge(EGLDisplay display,EGLSurface surfac
     auto it=gWindows.find(std::make_pair(display,surface));
     if (it==gWindows.end()) { *value=0; return EGL_TRUE; }
     if (it->second.active) { *value=it->second.age; return EGL_TRUE; }
-    if (behavior==EGL_BUFFER_PRESERVED) { *value=1; return EGL_TRUE; }
+    if (behavior==EGL_BUFFER_PRESERVED) {
+        if (!it->second.preserveLauncher) { *value=1; return EGL_TRUE; }
+        // Only advertise native preservation once the driver confirms it,
+        // after a successful swap and while the queue has its original size.
+        it->second.active=true;
+        if (!isPortraitUiSize(it->second.window)) it->second.preserveLauncher=false;
+        it->second.age=it->second.preserveLauncher && it->second.swaps &&
+                !it->second.invalidated ? 1 : 0;
+        *value=it->second.age;
+        return EGL_TRUE;
+    }
+    it->second.preserveLauncher=false;
     if (!it->second.usable) { *value=0; return EGL_TRUE; }
     using Current=EGLContext (*)();
     static auto current=reinterpret_cast<Current>(ageLookup("eglGetCurrentContext"));
@@ -108,6 +153,14 @@ static EGLBoolean querySurfaceWithBufferAge(EGLDisplay display,EGLSurface surfac
     // than requiring EGL_BUFFER_PRESERVED semantics for every new frame.
     if (!ageAttrib()(display,surface,EGL_SWAP_BEHAVIOR,EGL_BUFFER_PRESERVED)) return EGL_FALSE;
     it->second.active=true; it->second.age=0;
+    if (!it->second.swaps && tryExtraUiBuffer(it->second.window) &&
+            !strcmp(getprogname(), "com.android.launcher3")) {
+        // The p930 driver can acquire the buffer when the window is first
+        // drawn. Keep its own preserve path while Launcher draws into FBOs.
+        it->second.preserveLauncher=true;
+        *value=0;
+        return EGL_TRUE;
+    }
     // Keep the original vendor error on allocation failure. A later swap or
     // explicit swap-behavior request restores the logical surface state.
     if (!getBuffer(display,surface)) return EGL_FALSE;
@@ -125,7 +178,10 @@ static EGLBoolean setSurfaceAttributeWithBufferAge(EGLDisplay display,EGLSurface
     if (result && attr==EGL_SWAP_BEHAVIOR) {
         std::lock_guard<std::mutex> lock(gWindowMutex);
         auto it=gWindows.find(std::make_pair(display,surface));
-        if (it!=gWindows.end()) it->second.active=false;
+        if (it!=gWindows.end()) {
+            it->second.active=false;
+            it->second.preserveLauncher=false;
+        }
     }
     return result;
 }
@@ -163,7 +219,7 @@ static EGLSurface createWindowWithBufferAge(EGLDisplay display,EGLConfig config,
             gGetConfigAttrib(display,config,EGL_SAMPLES,&samples) &&
             (type&EGL_SWAP_BEHAVIOR_PRESERVED_BIT) && !samples;
         std::lock_guard<std::mutex> lock(gWindowMutex);
-        gWindows[std::make_pair(display,surface)] = WindowAgeState{window,false,0,usable,true,0};
+        gWindows[std::make_pair(display,surface)] = WindowAgeState{window,false,0,usable,true,0,false};
     }
     return surface;
 }

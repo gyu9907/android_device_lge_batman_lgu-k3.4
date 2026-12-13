@@ -226,7 +226,8 @@ extern "C" EGLAPI __eglMustCastToProperFunctionPointerType EGLAPIENTRY
     if (name && !strcmp(name, "eglQueryString")) {
         return reinterpret_cast<__eglMustCastToProperFunctionPointerType>(queryString);
     }
-    if (name && (!strcmp(name, "glGetString") || !strcmp(name, "glRenderbufferStorage"))) {
+    if (name && (!strcmp(name, "glGetString") || !strcmp(name, "glRenderbufferStorage") ||
+            ((!strcmp(name, "glClear") || !strcmp(name, "glEnable")) && partialTilesEnabled()))) {
         static void* client = dlopen("/system/lib/egl/libGLESv2_adreno200_compat.so",
                                     RTLD_NOW | RTLD_LOCAL);
         if (client) {
