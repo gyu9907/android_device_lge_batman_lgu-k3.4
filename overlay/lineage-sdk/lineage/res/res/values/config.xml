@@ -18,6 +18,9 @@
 */
 -->
 <resources>
+    <!-- Home, Back, Menu, Search and Volume. The touch controller powers off during suspend. -->
+    <integer name="config_deviceHardwareKeys">79</integer>
+
     <!-- This device supports normal reboot and recovery, but not fastboot. -->
     <string-array name="config_restartActionsList" translatable="false">
         <item>restart</item>
